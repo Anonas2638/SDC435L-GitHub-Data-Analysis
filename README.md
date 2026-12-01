@@ -1378,3 +1378,73 @@ and final application consolidation.
 - **Instructor:** Schevon Joseph
 - **Project:** GitHub Data Analysis
 - **Repository:** <https://github.com/Anonas2638/SDC435L-GitHub-Data-Analysis>
+
+
+## Week 4 - Repository Popularity Analysis
+
+### Feature 1: Top 10 Repositories by Watch Count
+
+Implemented by Anosha Naseri.
+
+This feature uses Cypher graph queries to retrieve the
+top 10 GitHub repositories by watch count through the
+Owner-OWNS-Repository relationship.
+
+Features:
+- Descending watch count ranking.
+- Repository and owner information.
+- Parameterized query limits.
+- Formatted console output.
+- Empty result handling and exception handling.
+- Reusable Neo4j database connection.
+
+### Run the Analysis
+
+```bash
+python -m neo4j_db.neo4j_popularity
+```
+
+### Automated Testing
+
+```bash
+python -m unittest neo4j_db.test_neo4j_popularity -v
+```
+
+All 5 popularity analysis unit tests passed.
+
+### VCASTLE Windows 11 Compatibility Testing
+
+Environment:
+- Windows 11
+- Python 3.14
+- Neo4j Desktop 2.1.1
+- Neo4j Server 2026.10.2
+- Neo4j Python Driver 5.28.2
+
+Verified results:
+- Successful database connectivity.
+- Successful schema initialization.
+- 1,000 repository nodes.
+- 828 owner nodes.
+- 1,000 OWNS relationships.
+- Zero duplicate nodes or relationships on repeated import.
+- Successful repository owner relationship analysis.
+- Successful top 10 repository popularity analysis.
+- All 22 existing Neo4j unit tests passed.
+- All 5 new popularity analysis unit tests passed.
+
+The full cumulative test suite could not run on Windows
+because the Redis and Cassandra drivers were unavailable.
+Those tests require separate verification on Ubuntu.
+
+### Contributions - Anosha Naseri
+
+- Reviewed, tested, approved, and merged Pull Request #11.
+- Configured Neo4j in VCASTLE Windows 11.
+- Verified database connectivity, schema, and dataset import.
+- Verified duplicate prevention and owner analysis.
+- Implemented Feature 1: Repository Popularity Analysis.
+- Developed and successfully tested five automated unit tests.
+- Documented Windows compatibility testing.
+
+
