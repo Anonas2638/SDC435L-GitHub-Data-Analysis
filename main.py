@@ -6,6 +6,7 @@
 from redis_db.redis_menu import redis_menu
 from mongodb_db.mongo_menu import mongo_menu
 from cassandra_db.cassandra_menu import cassandra_menu
+from neo4j_db.neo4j_menu import neo4j_menu
 
 
 def main():
@@ -20,7 +21,7 @@ def main():
         print("1. Redis")
         print("2. MongoDB")
         print("3. Cassandra")
-        print("4. Neo4j (Coming Soon)")
+        print("4. Neo4j")
         print("5. SQLite (Coming Soon)")
         print("6. Exit")
 
@@ -36,7 +37,7 @@ def main():
             cassandra_menu()
 
         elif choice == "4":
-            print("\nNeo4j integration is coming in Week 4.")
+            neo4j_menu()
 
         elif choice == "5":
             print("\nSQLite integration is coming in Week 5.")
