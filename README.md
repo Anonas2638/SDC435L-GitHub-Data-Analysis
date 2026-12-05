@@ -20,11 +20,8 @@ Weeks 1, 2, and 3 have been implemented, tested, and submitted.
 
 Week 4 introduces Neo4j graph database integration. Database
 connectivity, graph schema initialization, dataset importing,
-and repository owner relationship analysis have been implemented
-and tested locally.
-
-Additional Neo4j analysis features, CRUD operations, and central
-menu integration remain in progress.
+CRUD operations, three graph analysis features, and central menu
+integration have been implemented and tested locally.
 
 SQLite integration is scheduled for Week 5.
 
@@ -35,7 +32,7 @@ SQLite integration is scheduled for Week 5.
 | 1 | Redis | Complete and submitted |
 | 2 | MongoDB | Complete and submitted |
 | 3 | Cassandra | Complete and submitted |
-| 4 | Neo4j | In progress - core infrastructure and Feature 2 tested |
+| 4 | Neo4j | Implemented and integrated - VCASTLE testing pending |
 | 5 | SQLite | Planned |
 
 ---
@@ -319,11 +316,61 @@ The import process:
 | Database connection | neo4j_connection.py | Complete |
 | Graph schema initialization | neo4j_schema.py | Complete |
 | JSON dataset import | neo4j_import.py | Complete |
+| Feature 1: Top repositories by watch count | neo4j_popularity.py | Complete |
 | Feature 2: Repository Owner Relationship Analysis | owner_analysis.py | Complete |
-| CRUD operations | Pending integration | In Progress |
-| Feature 1: Top repositories by watch count | Pending integration | In Progress |
-| Feature 3: Related repository analysis | Pending integration | In Progress |
-| Interactive menu integration | Pending integration | In Progress |
+| Feature 3: Related repository analysis | related_repo_analysis.py | Complete |
+| CRUD operations | neo4j_crud.py | Complete |
+| Interactive menu integration | neo4j_menu.py | Complete |
+
+### Neo4j CRUD Operations
+
+The `neo4j_crud.py` module manages repositories using the same graph
+model as the importer and analyses:
+`(:Owner {name})-[:OWNS]->(:Repository {repo_name, watch_count})`.
+
+- **Create** adds a repository and links it to its owner. The owner
+  is derived from the `owner/repository` name, as in the importer.
+  Existing repositories are not overwritten.
+- **Read** returns the repository name, owner, and watch count.
+- **Update** changes the watch count of an existing repository.
+- **Delete** removes the repository and its `OWNS` relationship. An
+  owner left without repositories is also removed, so owner counts in
+  the analyses stay accurate.
+
+Repository names and watch counts are checked with the shared
+validators before any database access. Watch counts are limited to
+Neo4j's signed 64-bit integer range. Write operations run in managed
+transactions, so a delete and its owner cleanup succeed or fail
+together.
+
+### Feature 3: Related Repository Analysis
+
+The `related_repo_analysis.py` module follows `OWNS` relationships
+from a target repository to its owner and back out to the owner's
+other repositories. Results are ranked by watch count. The analysis
+reports when the target repository does not exist or when no other
+repositories share its owner.
+
+### Neo4j Menu
+
+The `neo4j_menu.py` module provides option 4 of the main menu:
+
+```text
+===== Neo4j Repository Menu =====
+1. Import repository data
+2. Create repository
+3. Read repository
+4. Update repository watch count
+5. Delete repository
+6. Top 10 repositories by watch count
+7. Repository owner analysis
+8. Related repositories by shared owner
+9. Return to main menu
+```
+
+Invalid repository names and watch counts are re-prompted. Deletion
+requires confirmation. Database errors are reported without leaving
+the menu, and one driver connection is reused for the whole session.
 
 ### Feature 2: Repository Owner Relationship Analysis
 
@@ -378,8 +425,8 @@ Installation compatibility for the Neo4j Python driver was
 checked using a Python 3.8.10 dependency installation
 simulation.
 
-Full VCASTLE runtime compatibility and team integration
-testing remain pending.
+Full VCASTLE runtime compatibility testing remains pending.
+Local integration testing through the main menu is complete.
 
 ## Project Structure
 
@@ -421,7 +468,14 @@ SDC435L-GitHub-Data-Analysis/
 │   ├── neo4j_schema.py
 │   ├── neo4j_import.py
 │   ├── owner_analysis.py
+│   ├── neo4j_crud.py
+│   ├── neo4j_menu.py
+│   ├── neo4j_popularity.py
+│   ├── related_repo_analysis.py
+│   ├── test_neo4j_crud.py
 │   ├── test_neo4j_import.py
+│   ├── test_neo4j_menu.py
+│   ├── test_neo4j_popularity.py
 │   └── test_owner_analysis.py
 ├── requirements.txt
 ├── README.md
@@ -752,7 +806,7 @@ python main.py
 1. Redis
 2. MongoDB
 3. Cassandra
-4. Neo4j (Coming Soon)
+4. Neo4j
 5. SQLite (Coming Soon)
 6. Exit
 ```
@@ -807,12 +861,13 @@ python -m neo4j_db.neo4j_connection
 python -m neo4j_db.neo4j_schema
 python -m neo4j_db.neo4j_import
 python -m neo4j_db.owner_analysis
+python -m neo4j_db.neo4j_popularity
+python -m neo4j_db.related_repo_analysis
+python -m neo4j_db.neo4j_menu
 ```
 
-The importer also initializes constraints automatically. Neo4j modules
-currently run independently while main menu integration is pending.
-The owner analysis entry point for future menu integration is
-`neo4j_db.owner_analysis.analyze_repository_owners`.
+The importer also initializes constraints automatically. All Neo4j
+features are also available through option 4 of the main menu.
 
 ---
 
@@ -964,22 +1019,27 @@ Automated tests cover:
   empty datasets, valid-record limits, and parameterized batch writes.
 - Neo4j owner analysis queries, parameterized ranking limits,
   percentage calculations, empty results, and output formatting.
+- Neo4j repository popularity ranking.
+- Neo4j CRUD queries using `repo_name`, owner derivation, 64-bit
+  integer limits, missing repositories, and owner cleanup on delete.
+- Neo4j related repository analysis and menu routing, input
+  re-prompting, delete confirmation, and error handling.
 
 Run the automated test suite from the project root:
 
 ```bash
-python -m unittest test_input_validation cassandra_db.test_cassandra_analysis neo4j_db.test_owner_analysis neo4j_db.test_neo4j_import -v
+python -m unittest discover -v
 ```
 
 Latest local result:
 
 ```text
-Ran 39 tests in 0.014s
+Ran 68 tests in 0.013s
 
 OK
 ```
 
-**39 of 39 automated tests passed.**
+**68 of 68 automated tests passed.**
 
 | Test suite | Passed |
 | --- | ---: |
@@ -987,7 +1047,10 @@ OK
 | Cassandra distribution | 4 |
 | Neo4j owner analysis | 7 |
 | Neo4j importer | 15 |
-| Total | 39 |
+| Neo4j popularity | 5 |
+| Neo4j CRUD | 14 |
+| Neo4j related analysis and menu | 10 |
+| Total | 68 |
 
 These selected unit tests include mocked database operations and do
 not replace live database integration testing. Local dependency checks
@@ -1050,10 +1113,33 @@ The owner analysis results were independently checked against the
 first 1,000 dataset records using Python's standard JSON library.
 All ownership totals and top-ten owner statistics matched.
 
-Neo4j CRUD, other analysis features, menu integration, and VCASTLE
-runtime testing remain pending. The uniqueness constraints alone do
-not enforce ownership cardinality; application logic and integrity
-checks are required.
+The uniqueness constraints alone do not enforce ownership
+cardinality; application logic and integrity checks are required.
+
+### Neo4j Live CRUD and Menu Testing
+
+The complete Neo4j workflow was run through option 4 of `main.py`
+against the imported graph, using the test repository
+`zz-test-owner/demo`.
+
+| Step | Result |
+| --- | --- |
+| Create with watch count `-3` | Rejected and re-prompted |
+| Create with watch count 999,999 | Created with owner `zz-test-owner` |
+| Create the same repository again | Reported as already existing |
+| Top 10 repositories | Test repository ranked first; no errors |
+| Owner analysis | 829 owners and 1,001 repositories |
+| Read | Returned name, owner, and watch count |
+| Update watch count to 123 | Updated and confirmed by read |
+| Related repositories for `google/EarlGrey` | Ten other `google` repositories ranked by watch count |
+| Delete with confirmation | Deleted |
+| Read after delete | Not found |
+
+After deletion, the graph returned to 828 owners, 1,000 repositories,
+and 1,000 relationships. The test owner was removed, and no
+repository nodes were missing `repo_name`.
+
+VCASTLE runtime testing remains pending.
 
 ### Manual Regression Testing
 
@@ -1349,11 +1435,10 @@ tested by Sherika Fayson.
 
 ### Week 4: Neo4j
 
-Core Neo4j infrastructure and Feature 2 are implemented and tested
-locally. Remaining team work includes CRUD operations, Feature 1
-(top repositories by watch count), Feature 3 (related repository
-analysis), interactive menu integration, VCASTLE compatibility testing,
-and final group integration and submission.
+Neo4j infrastructure, CRUD operations, all three analysis features,
+and main menu integration are implemented and tested locally.
+Remaining work includes VCASTLE compatibility testing and final group
+submission.
 
 ### Week 5: SQLite
 
