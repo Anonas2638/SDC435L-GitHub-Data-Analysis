@@ -165,6 +165,8 @@ a production deployment.
 ### Cassandra Implemented Features
 
 - Reusable Cassandra connection and session management.
+- Optional `PlainTextAuthProvider` authentication using
+  environment-based credentials.
 - Keyspace and table configuration.
 - JSON Lines dataset import.
 - Prepared CQL statements.
@@ -385,6 +387,9 @@ testing remain pending.
 
 ```text
 SDC435L-GitHub-Data-Analysis/
+├── .github/
+│   └── workflows/
+│       └── unit-tests.yml
 ├── main.py
 ├── input_validation.py
 ├── test_input_validation.py
@@ -414,6 +419,7 @@ SDC435L-GitHub-Data-Analysis/
 │   ├── cassandra_import.py
 │   ├── cassandra_menu.py
 │   ├── test_cassandra_analysis.py
+│   ├── test_cassandra_connection.py
 │   └── test_cassandra_crud.py
 ├── neo4j_db/
 │   ├── __init__.py
@@ -603,6 +609,58 @@ cqlsh
 ```
 
 Use the same keyspace and table configuration.
+
+#### Cassandra authentication (optional)
+
+The connection module supports username and password
+authentication through the driver's `PlainTextAuthProvider`.
+Credentials are read from environment variables rather than
+hardcoded into the application:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CASSANDRA_HOST` | `127.0.0.1` | Cassandra contact point |
+| `CASSANDRA_PORT` | `9042` | CQL native transport port |
+| `CASSANDRA_USERNAME` | not set | Login role name |
+| `CASSANDRA_PASSWORD` | not set | Login role password |
+
+When neither credential is set, the application connects without
+authentication, which matches the default Docker configuration.
+Setting only one of the two raises a clear error.
+
+To enable authentication on a node, set
+`authenticator: PasswordAuthenticator` in `cassandra.yaml` and
+restart Cassandra. Enabling `authorizer: CassandraAuthorizer` as
+well allows permissions to be limited per role.
+
+Create a dedicated application role instead of using the default
+`cassandra` superuser. In `cqlsh`, logged in as a superuser:
+
+```sql
+CREATE ROLE github_app
+WITH PASSWORD = 'choose-a-strong-password' AND LOGIN = true;
+
+GRANT SELECT ON KEYSPACE github_archive TO github_app;
+GRANT MODIFY ON KEYSPACE github_archive TO github_app;
+```
+
+Change the default `cassandra` superuser password after setup.
+
+Then supply credentials without displaying the password (macOS zsh):
+
+```bash
+export CASSANDRA_USERNAME=github_app
+read -s "CASSANDRA_PASSWORD?Enter Cassandra password: "
+export CASSANDRA_PASSWORD
+```
+
+Verify the connection:
+
+```bash
+python -m cassandra_db.cassandra_connection
+```
+
+The output reports whether authentication is enabled.
 
 ### 6. Start Neo4j
 
@@ -964,34 +1022,74 @@ Automated tests cover:
   empty datasets, valid-record limits, and parameterized batch writes.
 - Neo4j owner analysis queries, parameterized ranking limits,
   percentage calculations, empty results, and output formatting.
+- Neo4j repository popularity ranking.
+- Cassandra `PlainTextAuthProvider` configuration, partial
+  credential rejection, and cluster cleanup on failed connections.
 
 Run the automated test suite from the project root:
 
 ```bash
-python -m unittest test_input_validation cassandra_db.test_cassandra_analysis neo4j_db.test_owner_analysis neo4j_db.test_neo4j_import -v
+python -m unittest discover -v
 ```
+
+Test discovery finds every `unittest.TestCase` in files named
+`test*.py`. The live CRUD script `cassandra_db/test_cassandra_crud.py`
+is not a `TestCase` and is run separately against a live database.
 
 Latest local result:
 
 ```text
-Ran 39 tests in 0.014s
+Ran 50 tests in 0.014s
 
 OK
 ```
 
-**39 of 39 automated tests passed.**
+**50 of 50 automated tests passed.**
 
 | Test suite | Passed |
 | --- | ---: |
 | Shared input validation | 13 |
 | Cassandra distribution | 4 |
+| Cassandra authentication | 6 |
 | Neo4j owner analysis | 7 |
 | Neo4j importer | 15 |
-| Total | 39 |
+| Neo4j popularity | 5 |
+| Total | 50 |
 
 These selected unit tests include mocked database operations and do
 not replace live database integration testing. Local dependency checks
 reported no broken requirements, and Python compilation succeeded.
+
+### Continuous Integration
+
+The GitHub Actions workflow in `.github/workflows/unit-tests.yml`
+runs the automated test suite on every push and on every pull
+request targeting `main`. The workflow:
+
+- Checks out the repository.
+- Installs Python 3.13 and the packages in `requirements.txt`.
+- Runs `python -m unittest discover -v`.
+
+Because the unit tests mock database access, the pipeline does not
+need Redis, MongoDB, Cassandra, or Neo4j servers. Results appear on
+the repository's **Actions** tab and as a status check on each pull
+request.
+
+### Cassandra Authentication Testing
+
+Authentication was verified against a Cassandra 5.0.9 node configured
+with `PasswordAuthenticator` and `CassandraAuthorizer`. The application
+connected as a dedicated `github_app` role that was granted only
+`SELECT` and `MODIFY` on the `github_archive` keyspace.
+
+| Scenario | Result |
+| --- | --- |
+| No credentials | Rejected: remote end requires authentication |
+| Username without password | Rejected by the application before connecting |
+| Wrong password | Rejected: bad credentials |
+| Unknown user | Rejected: bad credentials |
+| Valid `github_app` credentials | Connected, authentication enabled |
+| `DROP TABLE` as `github_app` | Denied: unauthorized |
 
 ### Cassandra Live CRUD Testing
 
@@ -1364,6 +1462,7 @@ and final application consolidation.
 
 - Reuse shared validation across future database modules.
 - Expand automated test coverage.
+- Add live database integration tests to the CI pipeline.
 - Verify dependency compatibility across development
   environments.
 - Maintain consistent documentation and database interfaces.
