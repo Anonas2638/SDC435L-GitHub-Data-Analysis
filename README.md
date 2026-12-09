@@ -22,7 +22,11 @@ connectivity, graph schema initialization, dataset importing,
 CRUD operations, three graph analysis features, and central menu
 integration have been implemented and tested locally.
 
-SQLite integration is scheduled for Week 5.
+Week 5 introduces SQLite relational database integration. The
+SQLite connection, schema, JSON Lines import, repository popularity
+analysis, and repository owner analysis have been implemented and
+tested locally. SQLite CRUD operations, watch count distribution
+analysis, and main menu integration remain in progress.
 
 ## Development Status
 
@@ -32,7 +36,7 @@ SQLite integration is scheduled for Week 5.
 | 2 | MongoDB | Complete and submitted |
 | 3 | Cassandra | Complete and submitted |
 | 4 | Neo4j | Implemented; local integration and VCASTLE Windows Neo4j testing complete |
-| 5 | SQLite | Planned |
+| 5 | SQLite | In progress - setup, import, and two analyses tested |
 
 ---
 
@@ -431,6 +435,252 @@ Neo4j submenu runtime testing in VCASTLE Windows 11 is also
 complete. Full cross-database runtime testing in Windows remains
 limited by dependency compatibility.
 
+## Week 5: SQLite Integration
+
+SQLite stores repository records in a relational table inside a
+single database file. Python's built-in `sqlite3` module is used, so
+no additional database server or Python dependency is required.
+
+### SQLite Database Configuration
+
+| Setting | Value |
+| --- | --- |
+| Database engine | SQLite (3.54.0 tested locally) |
+| Python module | Built-in `sqlite3` |
+| Default database file | `sqlite_db/github_archive.db` |
+| Path override | `SQLITE_DB_PATH` environment variable |
+| Table | `repositories` |
+| Import record limit | 1,000 valid records |
+
+The `sqlite_connection.py` module provides a reusable connection:
+
+- Uses an explicit path argument when one is supplied, otherwise
+  `SQLITE_DB_PATH`, otherwise the default database file.
+- Falls back to the default file when `SQLITE_DB_PATH` is set but
+  empty. Without this check, `sqlite3.connect("")` would open a
+  temporary database that is discarded when the connection closes.
+- Returns rows as `sqlite3.Row`, so columns can be read by name or
+  by position.
+- Enables foreign key enforcement for future schema extensions.
+- Waits up to 10 seconds for a locked database before failing.
+
+### Database Schema and Constraints
+
+```sql
+CREATE TABLE IF NOT EXISTS repositories (
+    repo_name TEXT PRIMARY KEY NOT NULL,
+    watch_count INTEGER NOT NULL
+        CHECK (
+            typeof(watch_count) = 'integer'
+            AND watch_count >= 0
+        )
+);
+```
+
+| Constraint | Effect |
+| --- | --- |
+| `PRIMARY KEY` on `repo_name` | Rejects duplicate repositories |
+| `NOT NULL` | Rejects missing names and watch counts |
+| `typeof(watch_count) = 'integer'` | Rejects decimal and non-numeric values |
+| `watch_count >= 0` | Rejects negative watch counts |
+
+SQLite's INTEGER column affinity converts a value to an integer before
+the CHECK constraint runs whenever the conversion is lossless. Numeric
+text such as `'10'` and whole-number floats such as `10.0` are
+therefore stored as the integer `10` and pass the constraint. Python
+Boolean values are bound as the integers `0` and `1`. Values that
+cannot be converted without loss, such as `2.5`, `'1.5'`, and `'abc'`,
+fail the CHECK constraint. Before any insert, the shared input
+validators convert valid numeric text such as `'10'` to integers and
+reject whole-number floats, decimals, Boolean values, and invalid
+text. The validators are therefore the primary safeguard for watch
+count types, and the constraints act as a second layer of protection.
+
+### Database Indexes
+
+| Index | Columns | Purpose |
+| --- | --- | --- |
+| `sqlite_autoindex_repositories_1` | `repo_name` | Created automatically for the primary key |
+| `idx_repositories_watch_count` | `watch_count DESC` | Supports popularity ranking |
+
+`EXPLAIN QUERY PLAN` confirmed that the top-repositories query scans
+`idx_repositories_watch_count` instead of sorting the full table.
+
+`CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` allow
+schema initialization to be repeated safely without affecting
+existing records.
+
+### SQLite Data Import
+
+The `sqlite_import.py` module imports repository records from
+`Sample_Repos.json`, a JSON Lines file with one record per line.
+
+The import process:
+
+- Uses `orjson` for optimized JSON decoding.
+- Reuses the shared `validate_repository_name` and
+  `parse_watch_count` validators.
+- Rejects watch counts above the signed 64-bit maximum,
+  9,223,372,036,854,775,807.
+- Skips blank lines and accepts a UTF-8 byte order mark.
+- Counts malformed JSON, non-object records, missing fields, and
+  invalid values as invalid records instead of stopping the import.
+- Stops after 1,000 valid records.
+- Initializes the schema automatically before inserting.
+- Uses parameterized SQL for every insert.
+
+#### Duplicate Prevention and Data Preservation
+
+Records are inserted with:
+
+```sql
+INSERT INTO repositories (repo_name, watch_count)
+VALUES (?, ?)
+ON CONFLICT(repo_name) DO NOTHING
+```
+
+Existing repositories are never overwritten, so repeated imports
+preserve watch counts that have been changed since the first import.
+All inserts run in one transaction. If any insert fails, the whole
+batch is rolled back and the database is left unchanged.
+
+The importer closes connections it opens itself, including after a
+failure, and leaves caller-supplied connections open.
+
+| Metric | Initial import | Repeated import |
+| --- | ---: | ---: |
+| Valid records processed | 1,000 | 1,000 |
+| Invalid records skipped | 0 | 0 |
+| New records inserted | 1,000 | 0 |
+| Existing records skipped | 0 | 1,000 |
+| Total database records | 1,000 | 1,000 |
+
+### SQLite Implemented Features
+
+| Feature | Module | Status |
+| --- | --- | --- |
+| Database connection | `sqlite_connection.py` | Complete |
+| Schema, constraints, and indexes | `sqlite_schema.py` | Complete |
+| JSON Lines dataset import | `sqlite_import.py` | Complete |
+| Feature 1: Repository owner analysis (Sherika Fayson) | `owner_analysis.py` | Complete |
+| Feature 2: Watch count distribution (Omari Johnson) | Not yet implemented | In progress |
+| Feature 3: Repository popularity analysis (Anosha Naseri) | `sqlite_popularity.py` | Complete with 10 unit tests |
+| CRUD operations | Not yet implemented | In progress |
+| Main menu integration | `sqlite_menu.py` | In progress |
+
+### Feature 1: SQL Repository Owner Analysis
+
+The `owner_analysis.py` module uses SQL aggregation to analyze
+repository ownership. Each owner is derived from the part of
+`repo_name` before the `/`.
+
+The analysis reports:
+
+- Total repositories and distinct owners.
+- The top 10 owners ranked by repository count, with ties ordered
+  alphabetically by owner name.
+- Total and average watch counts for each ranked owner.
+- Single-repository and multiple-repository owner counts and
+  percentages.
+- Average and maximum repositories per owner.
+
+The ranking limit is parameterized and must be a positive integer;
+Boolean values are rejected. Empty databases display zero values
+without division errors. Database errors, including a missing table,
+an unopenable database, or integer overflow when summing extreme
+watch counts, are reported instead of stopping the application.
+Connections opened by the analysis are always closed, and
+caller-supplied connections remain open.
+
+#### Verified Owner Analysis Results
+
+| Metric | Result |
+| --- | ---: |
+| Total repositories | 1,000 |
+| Unique owners | 828 |
+| Owners with one repository | 745 (89.98%) |
+| Owners with multiple repositories | 83 (10.02%) |
+| Average repositories per owner | 1.21 |
+| Maximum repositories owned | 22 |
+
+| Rank | Owner | Repositories | Total watches | Average watches |
+| --- | --- | ---: | ---: | ---: |
+| 1 | google | 22 | 56,092 | 2,549.64 |
+| 2 | facebook | 19 | 56,208 | 2,958.32 |
+| 3 | Ramotion | 8 | 12,835 | 1,604.38 |
+| 4 | gaearon | 7 | 10,829 | 1,547.00 |
+| 5 | reactjs | 7 | 15,302 | 2,186.00 |
+| 6 | Microsoft | 6 | 25,074 | 4,179.00 |
+| 7 | angular | 6 | 18,167 | 3,027.83 |
+| 8 | github | 5 | 14,304 | 2,860.80 |
+| 9 | sindresorhus | 5 | 20,582 | 4,116.40 |
+| 10 | airbnb | 4 | 20,704 | 5,176.00 |
+
+These results match an independent calculation from the source
+dataset using Python's standard `json` library and the previously
+verified Neo4j owner analysis.
+
+### Feature 3: SQL Repository Popularity Analysis
+
+Implemented by Anosha Naseri.
+
+The `sqlite_popularity.py` module ranks repositories by watch count
+using SQL, with ties ordered alphabetically by repository name. For
+each ranked repository it calculates the percentage share of all
+watches in the database, and it reports the combined contribution of
+the ranked repositories. The result limit is parameterized, empty
+databases and zero watch totals are handled without division errors,
+and database errors are reported instead of stopping the application.
+
+### SQLite Generated Files
+
+The database file is created locally by the importer and is not
+tracked in Git. `.gitignore` excludes:
+
+```text
+sqlite_db/*.db
+sqlite_db/*.db-journal
+sqlite_db/*.db-wal
+sqlite_db/*.db-shm
+```
+
+These patterns cover the database file and SQLite's rollback journal
+and write-ahead log files. A database stored elsewhere through
+`SQLITE_DB_PATH` is not covered by these patterns.
+
+### SQLite Platform Compatibility
+
+- SQLite is included with Python, so no separate database server
+  installation is required on macOS, Windows, or Ubuntu.
+- `ON CONFLICT ... DO NOTHING` requires SQLite 3.24.0 or later.
+  Check the SQLite library version used by Python with
+  `python -c "import sqlite3; print(sqlite3.sqlite_version)"`.
+- The SQLite modules and tests use only Python 3.8-compatible syntax.
+- Runtime testing has been completed on macOS with Python 3.13.15
+  and SQLite 3.54.0. VCASTLE Windows and Ubuntu runtime testing has
+  not yet been performed.
+- Tests close every SQLite connection before deleting temporary
+  files, which Windows requires.
+
+### SQLite Integration Considerations
+
+The following items must be addressed when the remaining Week 5
+features are integrated:
+
+- **Shared validation for CRUD:** the schema does not check the
+  `owner/repository` name format. SQLite CRUD operations must use the
+  shared `validate_repository_name` and `parse_watch_count` validators
+  so that owner analysis groups repositories correctly.
+- **Missing dataset handling:** `import_repositories()` raises
+  `FileNotFoundError`, a subclass of `OSError`, when
+  `Sample_Repos.json` is missing. The SQLite menu currently handles
+  only `sqlite3.Error` and `ValueError`, so menu integration must also
+  handle `OSError`.
+- **SQLite version:** `ON CONFLICT ... DO NOTHING` requires SQLite
+  3.24.0 or later in every environment where the application runs.
+- **VCASTLE testing:** runtime testing in VCASTLE Windows and Ubuntu
+  remains pending.
+
 ## Project Structure
 
 ```text
@@ -484,6 +734,18 @@ SDC435L-GitHub-Data-Analysis/
 │   ├── test_neo4j_menu.py
 │   ├── test_neo4j_popularity.py
 │   └── test_owner_analysis.py
+├── sqlite_db/
+│   ├── __init__.py
+│   ├── sqlite_connection.py
+│   ├── sqlite_schema.py
+│   ├── sqlite_import.py
+│   ├── owner_analysis.py
+│   ├── sqlite_popularity.py
+│   ├── sqlite_menu.py
+│   ├── test_owner_analysis.py
+│   ├── test_sqlite_connection.py
+│   ├── test_sqlite_import.py
+│   └── test_sqlite_popularity.py
 ├── requirements.txt
 ├── README.md
 ├── .gitignore
@@ -493,8 +755,9 @@ SDC435L-GitHub-Data-Analysis/
 The dataset is provided through the course and is not
 tracked in Git.
 
-Local environment files, virtual environments, and Python
-cache directories are excluded through `.gitignore`.
+Local environment files, virtual environments, Python cache
+directories, and generated SQLite database files are excluded
+through `.gitignore`.
 
 ---
 
@@ -506,6 +769,7 @@ cache directories are excluded through `.gitignore`.
 - MongoDB Community Server
 - Apache Cassandra
 - Neo4j Community Edition (5.26 tested locally)
+- SQLite 3.24.0 or later (included with Python)
 - Docker Desktop for local containerized deployments on macOS
   (not required when database servers are already installed in VCASTLE)
 - GitHub Archive `Sample_Repos.json` dataset
@@ -845,6 +1109,28 @@ Canvas course.
 
 Place the dataset in the project root beside `main.py`.
 
+### 8. Set Up SQLite
+
+SQLite does not require a server. From the project root, with the
+virtual environment active and the dataset in place:
+
+```bash
+python -m sqlite_db.sqlite_connection
+python -m sqlite_db.sqlite_schema
+python -m sqlite_db.sqlite_import
+```
+
+The importer creates `sqlite_db/github_archive.db` and initializes
+the schema if needed. To use a different database file, set
+`SQLITE_DB_PATH` first:
+
+```bash
+export SQLITE_DB_PATH=/path/to/github_archive.db
+```
+
+On Windows PowerShell, use
+`$env:SQLITE_DB_PATH = "C:\path\to\github_archive.db"` instead.
+
 ---
 
 ## Running the Application
@@ -928,19 +1214,31 @@ python -m neo4j_db.neo4j_menu
 The importer also initializes constraints automatically. All Neo4j
 features are also available through option 4 of the main menu.
 
+#### SQLite
+
+```bash
+python -m sqlite_db.sqlite_import
+python -m sqlite_db.owner_analysis
+```
+
+Run the importer before the owner analysis. If the analysis runs
+before any import, it reports that the `repositories` table does not
+exist, and SQLite leaves an empty database file at the configured
+path. SQLite is not yet available from the main menu.
+
 ---
 
 ## Database Model Comparison
 
-| Attribute | Redis | MongoDB | Cassandra | Neo4j |
-| --- | --- | --- | --- | --- |
-| Database model | Key-value | Document | Wide-column | Graph |
-| Record representation | JSON string | BSON document | CQL row | Nodes and relationships |
-| Repository identifier | Redis key | Unique repo_name field | Primary key | Unique Repository.repo_name |
-| Watch count type | String | Integer | 32-bit integer | 64-bit integer |
-| Query approach | Redis commands | MongoDB queries | CQL | Cypher |
-| Analysis approach | Python iteration | Aggregation queries | CQL + Python | Graph pattern matching and aggregation |
-| Duplicate prevention | SET NX | Unique index/upsert | INSERT IF NOT EXISTS | Uniqueness constraints and MERGE |
+| Attribute | Redis | MongoDB | Cassandra | Neo4j | SQLite |
+| --- | --- | --- | --- | --- | --- |
+| Database model | Key-value | Document | Wide-column | Graph | Relational |
+| Record representation | JSON string | BSON document | CQL row | Nodes and relationships | Table row |
+| Repository identifier | Redis key | Unique repo_name field | Primary key | Unique Repository.repo_name | Primary key |
+| Watch count type | String | Integer | 32-bit integer | 64-bit integer | 64-bit integer |
+| Query approach | Redis commands | MongoDB queries | CQL | Cypher | SQL |
+| Analysis approach | Python iteration | Aggregation queries | CQL + Python | Graph pattern matching and aggregation | SQL aggregation |
+| Duplicate prevention | SET NX | Unique index/upsert | INSERT IF NOT EXISTS | Uniqueness constraints and MERGE | Primary key and ON CONFLICT DO NOTHING |
 
 ### Example Dataset Record
 
@@ -964,6 +1262,10 @@ connected by an `OWNS` relationship to a Repository node with
 `repo_name` set to `FreeCodeCamp/FreeCodeCamp` and integer
 `watch_count` set to 90457.
 
+SQLite stores the example as a row in the `repositories` table with
+`repo_name` as the TEXT primary key and `watch_count` stored as the
+INTEGER 90457.
+
 ---
 
 ## Code Quality and Performance Improvements
@@ -975,7 +1277,8 @@ maintainability, and data integrity.
 ### Shared Input Validation
 
 The `input_validation.py` module centralizes reusable
-validation logic across Redis, MongoDB, Cassandra, and the Neo4j importer.
+validation logic across Redis, MongoDB, Cassandra, Neo4j importing
+and CRUD, and SQLite importing.
 
 The module:
 
@@ -995,6 +1298,7 @@ Database-specific validation also enforces storage limits.
 | MongoDB | 9,223,372,036,854,775,807 |
 | Cassandra | 2,147,483,647 |
 | Neo4j (importer and CRUD) | 9,223,372,036,854,775,807 |
+| SQLite (importer) | 9,223,372,036,854,775,807 |
 
 The repository name validation rules are application-specific
 and are not intended to implement every GitHub naming rule.
@@ -1014,6 +1318,8 @@ and are not intended to implement every GitHub naming rule.
 - Cassandra uses `INSERT IF NOT EXISTS`.
 - Neo4j uses uniqueness constraints, `MERGE`, and `ON CREATE SET`
   to preserve existing watch counts during repeated imports.
+- SQLite uses a primary key, `ON CONFLICT DO NOTHING`, CHECK
+  constraints, and a single import transaction.
 - Invalid dataset records are skipped during imports.
 - Existing Redis JSON storage compatibility is maintained.
 - Repeated imports preserve existing repository records.
@@ -1083,6 +1389,17 @@ Automated tests cover:
   integer limits, missing repositories, and owner cleanup on delete.
 - Neo4j related repository analysis and menu routing, input
   re-prompting, delete confirmation, and error handling.
+- SQLite connection paths, `SQLITE_DB_PATH` handling, row factory and
+  foreign key configuration, schema columns, index, constraints,
+  repeated initialization, and popularity analysis compatibility.
+- SQLite importer validation, malformed and non-object JSON, signed
+  64-bit boundaries, blank lines, record limits, duplicate
+  prevention, preservation of modified values, transaction rollback,
+  missing datasets, and connection ownership.
+- SQLite owner analysis totals, rankings, tie-breaking, limits,
+  watch count aggregates, ownership distribution, empty databases,
+  output formatting, database errors, and connection lifecycle.
+- SQLite popularity ranking, percentages, limits, and error handling.
 
 Run the automated test suite from the project root:
 
@@ -1096,12 +1413,18 @@ is not a `TestCase` and is run separately against a live database.
 
 #### Latest Automated Testing Results
 
-The cumulative suite contains 74 expected tests. The earlier project
-review reported a successful 74-test CI run; confirm the latest GitHub
-Actions result for the final commit. Windows Neo4j runtime validation
-was completed separately.
+The cumulative suite contains 146 tests. All 146 passed locally on
+macOS with Python 3.13.15, with no failures, errors, or skipped tests.
+The GitHub Actions result for this branch has not yet been confirmed.
+Windows Neo4j runtime validation was completed separately.
 
-| Test suite | Expected tests |
+```text
+Ran 146 tests
+
+OK
+```
+
+| Test suite | Tests |
 | --- | ---: |
 | Shared input validation | 13 |
 | Cassandra distribution | 4 |
@@ -1111,11 +1434,38 @@ was completed separately.
 | Neo4j popularity | 5 |
 | Neo4j CRUD | 14 |
 | Neo4j related analysis and menu | 10 |
-| Total | 74 |
+| SQLite connection and schema | 19 |
+| SQLite importer | 22 |
+| SQLite owner analysis | 21 |
+| SQLite popularity | 10 |
+| Total | 146 |
 
-These selected unit tests include mocked database operations and do
-not replace live database integration testing. Local dependency checks
-reported no broken requirements, and Python compilation succeeded.
+The automated tests do not require any database server. Redis,
+MongoDB, Cassandra, and Neo4j operations are replaced with mocks.
+SQLite tests use isolated in-memory SQLite databases and temporary
+files, and never open the persistent `sqlite_db/github_archive.db`
+database. These unit tests do not replace live database integration
+testing. Local dependency checks reported no broken requirements, and
+Python compilation succeeded.
+
+#### Week 5 Mutation Checks
+
+Seven mutation checks were performed separately from the 146
+automated unit tests to confirm that the new SQLite tests detect real
+defects. For each check, a single defect was temporarily introduced
+into a backed-up copy of a SQLite module, the SQLite test suite was
+run, and the original module was restored and verified as unchanged.
+The mutation checks are not part of the automated test count.
+
+| Introduced defect | Module | Failing tests | Detected |
+| --- | --- | ---: | --- |
+| Empty `SQLITE_DB_PATH` opens a temporary database | `sqlite_connection.py` | 1 | Yes |
+| Import transaction removed | `sqlite_import.py` | 3 | Yes |
+| Reimport overwrites existing watch counts | `sqlite_import.py` | 4 | Yes |
+| Owner tie-breaking reversed | `owner_analysis.py` | 2 | Yes |
+| Boolean ranking limit accepted | `owner_analysis.py` | 1 | Yes |
+| Owned connection left open | `owner_analysis.py` | 2 | Yes |
+| Negative watch count CHECK removed | `sqlite_schema.py` | 5 | Yes |
 
 ### Continuous Integration
 
@@ -1234,6 +1584,24 @@ repository nodes were missing `repo_name`.
 VCASTLE Windows Neo4j runtime testing was completed successfully
 through the standalone Neo4j menu. See the Windows validation
 results below.
+
+### SQLite Live Verification
+
+The persistent SQLite database was verified through a read-only
+connection (`mode=ro`), so no records could be changed. A write
+attempt through that connection was rejected, and the database file's
+SHA-256 checksum was identical before and after testing.
+
+| Check | Result |
+| --- | --- |
+| Database records | 1,000 |
+| Records matching the source dataset (independent `json` parse) | 1,000 |
+| Missing, extra, or mismatched records | 0 |
+| `PRAGMA integrity_check` | ok |
+| Non-integer, negative, or NULL values | 0 |
+| Duplicate or malformed repository names | 0 |
+| Watch count index used by popularity query | Yes |
+| Repeated import on a copy of the database | 0 inserted, 1,000 skipped |
 
 ### Manual Regression Testing
 
@@ -1447,6 +1815,15 @@ Sample analysis results depend on the imported dataset.
 - Contributed to application integration and testing.
 - Updated project documentation.
 
+#### Week 5 — Anosha Naseri
+
+- Implemented Feature 3: SQL Repository Popularity Analysis.
+- Developed watch count percentage and combined contribution
+  calculations.
+- Developed and successfully tested 10 popularity analysis unit tests.
+- Developed the initial SQLite submenu, with the remaining menu
+  options pending team integration.
+
 ### Sherika Fayson
 
 #### Week 1 — Sherika Fayson
@@ -1508,6 +1885,38 @@ Sample analysis results depend on the imported dataset.
 - Independently validated analysis results against the source dataset.
 - Verified 39 passing cumulative unit tests and local dependencies.
 - Updated Neo4j documentation and execution instructions.
+- Added optional Cassandra `PlainTextAuthProvider` authentication with
+  environment-based credentials, verified against a
+  `PasswordAuthenticator` node using a least-privilege `github_app`
+  role limited to `SELECT` and `MODIFY` on `github_archive`.
+- Added six Cassandra authentication unit tests.
+- Added the GitHub Actions continuous integration workflow that runs
+  the automated test suite on pushes and pull requests.
+- Refactored the Neo4j CRUD and related repository analysis to use
+  the shared graph model, shared validators, and managed transactions,
+  preserving credit for Omari Johnson's original contribution.
+- Integrated the Neo4j menu into the central application menu.
+- Added 24 additional Neo4j CRUD, related analysis, and menu tests.
+- Performed final cumulative regression testing across Redis,
+  MongoDB, Cassandra, and Neo4j with 74 passing unit tests.
+- Created pull requests #14, #15, and #16.
+
+#### Week 5 — Sherika Fayson
+
+- Implemented reusable SQLite connection configuration with
+  `SQLITE_DB_PATH` support.
+- Designed the `repositories` schema with primary key, NOT NULL, and
+  CHECK constraints and a watch count index.
+- Developed a validated, transactional, non-destructive JSON Lines
+  importer using the shared validators and `orjson`.
+- Implemented Feature 1: SQL Repository Owner Analysis.
+- Added 62 unit tests for the SQLite connection, schema, importer,
+  and owner analysis.
+- Verified all 1,000 imported records against the source dataset.
+- Verified owner analysis results against an independent calculation
+  and the Neo4j results.
+- Excluded generated SQLite database and journal files from Git.
+- Updated SQLite documentation and execution instructions.
 
 ### Omari Johnson
 
@@ -1542,8 +1951,10 @@ final group submission and Week 5 SQLite integration.
 
 ### Week 5: SQLite
 
-Planned implementation of a relational database integration
-and final application consolidation.
+The SQLite connection, schema, import, popularity analysis, and owner
+analysis are implemented and tested locally. Remaining work includes
+SQLite CRUD operations, watch count distribution analysis, main menu
+integration, VCASTLE runtime testing, and final group submission.
 
 ### Continued Improvements
 
