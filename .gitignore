@@ -226,3 +226,9 @@ Sample_Repos.json
 # Assignment submission archives
 SDC435L_Week1_Final_Application.zip
 SDC435L_Week2_Final_Application.zip
+
+# SQLite database files and temporary journals
+sqlite_db/*.db
+sqlite_db/*.db-journal
+sqlite_db/*.db-wal
+sqlite_db/*.db-shm
